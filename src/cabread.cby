@@ -1,0 +1,1456 @@
+// cabread.cby -- CabRead: PDFs read, quickly, in Cabby. Its pages one
+// under another, drawn on a thread of their own as they come into view
+// (what's there meanwhile: the page drawn at the last size, stretched, or
+// plain paper); thumbnails of every page, or the contents, at the side;
+// words found through the whole of it; links followed. In the desktop's
+// look (cards apart, in Cabpatch's Cabby style).
+//
+//     cabread score.pdf
+//
+// It remembers each PDF's page, and its size, for next time.
+
+use gui
+use files
+use shell
+use desktop
+use processes
+use time
+use directories
+use printing
+use pdfs
+use images
+use json
+use local look
+use local pages
+
+const int TOP = 52            // the bar's height
+const int SIDE = 196          // the side's width
+const double GAP = 16.0       // between pages, and round them
+const int KEEP = 2            // pages either side of those shown kept drawn
+const double THUMB = 132.0    // a thumbnail's width, in points
+const int MOST_KEPT = 300     // PDFs whose places are remembered
+
+// a found word's place: on which page, and where on it (in points)
+struct hit {
+	int Page
+	double X
+	double Y
+	double W
+	double H
+}
+
+// a place on the screen that does something
+struct zone {
+	double X
+	double Y
+	double W
+	double H
+	str What
+	int N
+}
+
+object reader : gui.window {
+	gui.canvas C
+	str Path
+	str Problem              // why it couldn't open the last one ("" if it could)
+	bool Open
+	pdfs.document D
+	int Pages
+	list double PageW        // each page's size, in points
+	list double PageH
+	list double Tops         // where each page starts, down the whole (at the zoom)
+	str Title
+	double Zoom = 1.0
+	str Fit = "width"        // "width", "page", or "" (Zoom as it is)
+	double ScrollY
+	double ScrollX
+	int Current              // the page being read
+	long Gen                 // counted up as a PDF's opened: work for one before it is let go
+	// pages drawn
+	list images.picture Pics
+	list double PicScale     // the scale each was drawn at (0: not drawn)
+	page_maker Maker
+	bool Making
+	long MakingGen
+	list int MakingPages
+	list double MakingScales
+	int MadeCount
+	// the side: thumbnails, or the contents
+	bool Side = true
+	str SideShows = "pages"  // or "contents"
+	double SideScroll
+	list images.picture Thumbs
+	list bool ThumbMade
+	page_maker ThumbMaker
+	bool ThumbMaking
+	long ThumbGen
+	list int ThumbPages
+	int ThumbGot
+	list str OutTitles
+	list int OutPages
+	list int OutDepth
+	// finding words
+	bool Finding
+	str Words
+	list hit Hits
+	int HitAt = -1
+	page_finder Finder
+	bool Looking
+	bool Looked              // the whole of it looked through
+	bool LookSoon
+	long TypedAt
+	// going to a page by its number
+	bool GoingTo
+	str GoTyped
+	// the mouse
+	list zone Zones
+	int MouseX = -1
+	int MouseY = -1
+	process Chooser
+	str Note
+	long NoteAt
+	long Ticks
+	bool Tells               // $CABREAD_TELL: what it does, printed (for its tests)
+
+	void build {
+		set_title "CabRead"
+		set_size 1000, 780
+		set_background "transparent"
+		if !look.cards {
+			set_margin 0
+		}
+		C = add_canvas 0, 0
+		C.on_draw draw
+		C.on_click clicked
+		C.on_wheel wheeled
+		C.on_mouse_move moved
+		C.on_drop dropped
+		on_key typed
+		Maker.on_message got_page
+		Maker.on_done made
+		ThumbMaker.on_message got_thumb
+		ThumbMaker.on_done thumbs_made
+		Finder.on_message found
+		Finder.on_done looked
+		Chooser.on_line chosen
+		Side = setting("side") != "no"
+		Tells = shell.has "CABREAD_TELL"
+		every time.milliseconds(30), tick
+		if Path.length > 0 {
+			str First = Path.copy
+			Path = ""
+			open_file First
+		}
+	}
+
+	// ---- opening
+
+	void open_file const str &File {
+		if !pdfs.can_open File {
+			Problem = pdfs.problem
+			if Tells {
+				println "can't open it:", Problem
+			}
+			say Problem.copy
+			C.redraw
+			return
+		}
+		keep_place
+		Gen++
+		Problem = ""
+		Path = absolute File
+		D = pdfs.open Path
+		Open = true
+		Pages = D.pages
+		PageW.clear
+		PageH.clear
+		Pics.clear
+		PicScale.clear
+		Thumbs.clear
+		ThumbMade.clear
+		for i in Pages {
+			PageW.add D.page_width((int)i)
+			PageH.add D.page_height((int)i)
+			images.picture None
+			Pics.add None
+			PicScale.add 0.0
+			images.picture NoThumb
+			Thumbs.add NoThumb
+			ThumbMade.add false
+		}
+		// the contents, flattened: each entry, how deep, its page
+		OutTitles.clear
+		OutPages.clear
+		OutDepth.clear
+		json Out = D.outline
+		flatten Out, 0
+		SideShows = OutTitles.length > 0 && setting("side_shows") == "contents" ? "contents" : "pages"
+		Title = D.title
+		if Title.length == 0 {
+			Title = name_of Path
+		}
+		set_title Title + " — CabRead"
+		if Tells {
+			println "opened", name_of(Path), Pages, "pages"
+		}
+		Hits.clear
+		HitAt = -1
+		Finding = false
+		Words = ""
+		Current = 0
+		ScrollY = 0.0
+		ScrollX = 0.0
+		SideScroll = 0.0
+		// where it was left last time
+		str Kept = place_of Path.copy
+		if Kept.length > 0 {
+			list str Parts = Kept.split "\t"
+			if Parts.length >= 2 {
+				if Parts[1] == "width" || Parts[1] == "page" {
+					Fit = Parts[1].copy
+				} else if Parts[1].length > 0 {
+					Fit = ""
+					Zoom = Parts[1].to_double
+				}
+				if Parts[0].is_int {
+					PendingPage = Parts[0].to_int
+				}
+			}
+		}
+		C.redraw
+	}
+
+	int PendingPage = -1     // a page to go to once the window's size is known
+
+	void flatten const json &Items, int Depth {
+		for i in Items.length {
+			OutTitles.add Items[i]["title"].str
+			OutPages.add (int)Items[i]["page"].long
+			OutDepth.add Depth
+			json Inside = Items[i]["inside"]
+			if Inside.length > 0 && Depth < 6 {
+				flatten Inside, Depth + 1
+			}
+		}
+	}
+
+	// Ctrl+O: CabRider's chooser, if it's here
+	void choose {
+		list str Look = {"sh", "-c", "command -v cabrider"}
+		if shell.program_status(Look) != 0 {
+			say "Open one from CabRider (or: cabread file.pdf)"
+			return
+		}
+		Chooser.start "cabrider --choose --title 'Open a PDF'"
+	}
+
+	void chosen {
+		str Line = Chooser.line
+		if Line.length > 0 {
+			open_file Line
+		}
+	}
+
+	void dropped {
+		for F in C.dropped {
+			if F.lower.ends_with ".pdf" {
+				open_file F
+				return
+			}
+		}
+		say "That isn't a PDF"
+	}
+
+	// ---- where things are
+
+	double side_w {
+		return Side ? (double)(SIDE + look.gap_px) : 0.0
+	}
+
+	// the pages' card: inside it, where pages are shown
+	double view_x {
+		return side_w + 1.0
+	}
+
+	double view_y {
+		return (double)(TOP + look.gap_px) + 1.0
+	}
+
+	double view_w {
+		return (double)C.width - side_w - 2.0
+	}
+
+	double view_h {
+		return (double)C.height - (double)(TOP + look.gap_px) - 2.0
+	}
+
+	double widest {
+		double Most = 1.0
+		for W in PageW {
+			Most = W > Most ? W : Most
+		}
+		return Most
+	}
+
+	double tallest {
+		double Most = 1.0
+		for H in PageH {
+			Most = H > Most ? H : Most
+		}
+		return Most
+	}
+
+	// the zoom, as the fit says (the window's size changes it)
+	void fit_zoom {
+		if Fit == "width" {
+			Zoom = (view_w - 2.0 * GAP - 16.0) / widest
+		} else if Fit == "page" {
+			double ByWidth = (view_w - 2.0 * GAP - 16.0) / widest
+			double ByHeight = (view_h - 2.0 * GAP) / tallest
+			Zoom = ByWidth < ByHeight ? ByWidth : ByHeight
+		}
+		Zoom = Zoom < 0.1 ? 0.1 : (Zoom > 8.0 ? 8.0 : Zoom)
+	}
+
+	void lay_out {
+		fit_zoom
+		Tops.clear
+		double At = GAP
+		for i in Pages {
+			Tops.add At
+			At += PageH[i] * Zoom + GAP
+		}
+	}
+
+	double whole_height {
+		if Pages == 0 {
+			return 0.0
+		}
+		return Tops[Pages - 1] + PageH[Pages - 1] * Zoom + GAP
+	}
+
+	double whole_width {
+		return widest * Zoom + 2.0 * GAP
+	}
+
+	void keep_in {
+		double MostY = whole_height - view_h
+		ScrollY = ScrollY > MostY ? MostY : ScrollY
+		ScrollY = ScrollY < 0.0 ? 0.0 : ScrollY
+		double MostX = whole_width - view_w
+		ScrollX = ScrollX > MostX ? MostX : ScrollX
+		ScrollX = ScrollX < 0.0 ? 0.0 : ScrollX
+	}
+
+	// a page's left edge, on the canvas
+	double page_x int I {
+		double W = PageW[I] * Zoom
+		if whole_width <= view_w {
+			return view_x + (view_w - W) / 2.0
+		}
+		return view_x + GAP + (widest * Zoom - W) / 2.0 - ScrollX
+	}
+
+	double page_y int I {
+		return view_y + Tops[I] - ScrollY
+	}
+
+	// the first and last pages showing
+	void pages_showing int &First, int &Last {
+		First = -1
+		Last = -1
+		for i in Pages {
+			double Top = Tops[i] - ScrollY
+			double Bottom = Top + PageH[i] * Zoom
+			if Bottom >= 0.0 && Top <= view_h {
+				if First < 0 {
+					First = (int)i
+				}
+				Last = (int)i
+			}
+		}
+	}
+
+	// the page being read: the one a third of the way down the view
+	int page_read {
+		double Line = ScrollY + view_h / 3.0
+		int At = 0
+		for i in Pages {
+			if Tops[i] <= Line {
+				At = (int)i
+			}
+		}
+		return At
+	}
+
+	void go_to_page int I {
+		if !Open {
+			return
+		}
+		int P = I < 0 ? 0 : (I >= Pages ? Pages - 1 : I)
+		lay_out
+		ScrollY = Tops[P] - GAP / 2.0
+		keep_in
+		C.redraw
+	}
+
+	// ---- zooming: the page under the middle of the view stays there
+
+	void zoom_to double Z, const str &NewFit {
+		if !Open {
+			return
+		}
+		lay_out
+		int P = page_read
+		double Into = (ScrollY + view_h / 2.0 - Tops[P]) / Zoom
+		Fit = NewFit.copy
+		if Fit.length == 0 {
+			Zoom = Z < 0.1 ? 0.1 : (Z > 8.0 ? 8.0 : Z)
+		}
+		lay_out
+		ScrollY = Tops[P] + Into * Zoom - view_h / 2.0
+		keep_in
+		C.redraw
+	}
+
+	list double steps {
+		list double S = {0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0}
+		return S
+	}
+
+	void zoom_step int By {
+		list double S = steps
+		double Z = Zoom
+		if By > 0 {
+			for V in S {
+				if V > Z + 0.005 {
+					zoom_to V, ""
+					return
+				}
+			}
+		} else {
+			for i in S.length {
+				double V = S[S.length - 1 - i]
+				if V < Z - 0.005 {
+					zoom_to V, ""
+					return
+				}
+			}
+		}
+	}
+
+	// ---- drawing pages, on a thread of their own
+
+	void tick {
+		Ticks++
+		if NoteAt > 0 && gui.now_ms - NoteAt > 3000 {
+			Note = ""
+			NoteAt = 0
+			C.redraw
+		}
+		if !Open {
+			return
+		}
+		lay_out
+		if PendingPage >= 0 && C.height > 0 {
+			int P = PendingPage
+			PendingPage = -1
+			go_to_page P
+		}
+		int Was = Current
+		Current = page_read
+		if Current != Was || Ticks == 1 && Tells {
+			if Tells {
+				println "page", Current + 1
+			}
+			C.redraw
+		}
+		draw_wanted
+		thumbs_wanted
+		if LookSoon && gui.now_ms - TypedAt > 250 && !Looking {
+			LookSoon = false
+			look_for_words
+		}
+	}
+
+	// the scale a page is drawn at now: its points to the screen's pixels
+	double scale_now {
+		double S = Zoom * C.density
+		return (double)((int)(S * 100.0 + 0.5)) / 100.0
+	}
+
+	void draw_wanted {
+		if Making {
+			return
+		}
+		int First = 0
+		int Last = 0
+		pages_showing First, Last
+		if First < 0 {
+			return
+		}
+		double S = scale_now
+		// (those far from what's shown let go of)
+		for i in Pages {
+			int I = (int)i
+			if (I < First - KEEP || I > Last + KEEP) && PicScale[I] > 0.0 {
+				images.picture None
+				Pics[I] = None
+				PicScale[I] = 0.0
+			}
+		}
+		// those showing first, then those either side
+		MakingPages.clear
+		MakingScales.clear
+		for I in First to Last {
+			if PicScale[I] != S && MakingPages.length < 2 {
+				MakingPages.add I
+				MakingScales.add S
+			}
+		}
+		if MakingPages.length == 0 {
+			for K in 1 to KEEP {
+				list int Either = {Last + K, First - K}
+				for I in Either {
+					if I >= 0 && I < Pages && PicScale[I] != S && MakingPages.length < 2 {
+						MakingPages.add I
+						MakingScales.add S
+					}
+				}
+			}
+		}
+		if MakingPages.length == 0 {
+			return
+		}
+		Maker.Path = Path.copy
+		Maker.Pages = MakingPages.copy
+		Maker.Scales = MakingScales.copy
+		MakingGen = Gen
+		MadeCount = 0
+		Making = true
+		Maker.start
+	}
+
+	void got_page {
+		if !Maker.has_picture {
+			return
+		}
+		images.picture P = Maker.picture
+		if MakingGen == Gen && MadeCount < MakingPages.length {
+			int I = MakingPages[MadeCount]
+			Pics[I] = P
+			PicScale[I] = MakingScales[MadeCount]
+			C.redraw
+		}
+		MadeCount++
+	}
+
+	void made {
+		Maker.wait
+		Making = false
+	}
+
+	// the side's thumbnails: those showing, a few at a time
+	void thumbs_wanted {
+		if ThumbMaking || !Side || SideShows != "pages" {
+			return
+		}
+		int First = 0
+		int Last = 0
+		thumbs_showing First, Last
+		ThumbPages.clear
+		for I in First to Last {
+			if I >= 0 && I < Pages && !ThumbMade[I] && ThumbPages.length < 6 {
+				ThumbPages.add I
+			}
+		}
+		// (those far from the side's view let go of)
+		for i in Pages {
+			int I = (int)i
+			if ThumbMade[I] && (I < First - 30 || I > Last + 30) {
+				images.picture None
+				Thumbs[I] = None
+				ThumbMade[I] = false
+			}
+		}
+		if ThumbPages.length == 0 {
+			return
+		}
+		list double Scales
+		for P in ThumbPages {
+			Scales.add THUMB * C.density / PageW[P]
+		}
+		ThumbMaker.Path = Path.copy
+		ThumbMaker.Pages = ThumbPages.copy
+		ThumbMaker.Scales = Scales
+		ThumbGen = Gen
+		ThumbGot = 0
+		ThumbMaking = true
+		ThumbMaker.start
+	}
+
+	void got_thumb {
+		if !ThumbMaker.has_picture {
+			return
+		}
+		images.picture P = ThumbMaker.picture
+		if ThumbGen == Gen && ThumbGot < ThumbPages.length {
+			int I = ThumbPages[ThumbGot]
+			Thumbs[I] = P
+			ThumbMade[I] = true
+			C.redraw
+		}
+		ThumbGot++
+	}
+
+	void thumbs_made {
+		ThumbMaker.wait
+		ThumbMaking = false
+	}
+
+	// ---- the side
+
+	double thumb_h int I {
+		return THUMB * PageH[I] / PageW[I]
+	}
+
+	// a thumbnail's top, in the side (before it's scrolled)
+	double thumb_top int I {
+		double At = 12.0
+		for J in I {
+			At += thumb_h((int)J) + 34.0
+		}
+		return At
+	}
+
+	void thumbs_showing int &First, int &Last {
+		First = 0
+		Last = -1
+		double At = 12.0
+		double H = (double)C.height - (double)(TOP + look.gap_px) - 44.0
+		bool Started = false
+		for i in Pages {
+			double Th = thumb_h((int)i)
+			if At + Th >= SideScroll && At <= SideScroll + H {
+				if !Started {
+					First = (int)i
+					Started = true
+				}
+				Last = (int)i
+			}
+			At += Th + 34.0
+		}
+	}
+
+	// ---- finding words
+
+	void start_finding {
+		Finding = true
+		GoingTo = false
+		C.redraw
+	}
+
+	void stop_finding {
+		Finding = false
+		Words = ""
+		Hits.clear
+		HitAt = -1
+		LookSoon = false
+		C.redraw
+	}
+
+	void look_for_words {
+		Hits.clear
+		HitAt = -1
+		Looked = false
+		if Words.length == 0 || !Open {
+			C.redraw
+			return
+		}
+		if Looking {
+			// (asked to stop: started again when it has)
+			Finder.ask_to_stop
+			LookSoon = true
+			return
+		}
+		Finder.Path = Path.copy
+		Finder.Words = Words.copy
+		Looking = true
+		Finder.start
+	}
+
+	void found {
+		str Line = Finder.message
+		if Words.length == 0 || LookSoon {
+			return
+		}
+		if Line == "done" {
+			if Tells {
+				println "found", Hits.length
+			}
+			Looked = true
+			C.redraw
+			return
+		}
+		list str P = Line.split " "
+		if P.length < 5 {
+			return
+		}
+		hit H = hit{.Page = P[0].to_int, .X = P[1].to_double, .Y = P[2].to_double, .W = P[3].to_double, .H = P[4].to_double}
+		Hits.add H
+		// (the first found from the page being read on: gone to)
+		if HitAt < 0 && Hits[Hits.length - 1].Page >= Current {
+			HitAt = (int)Hits.length - 1
+			show_hit
+		}
+		C.redraw
+	}
+
+	void looked {
+		Finder.wait
+		Looking = false
+		if Words.length > 0 && HitAt < 0 && Hits.length > 0 {
+			HitAt = 0
+			show_hit
+		}
+	}
+
+	void next_hit int By {
+		if Hits.length == 0 {
+			return
+		}
+		if HitAt < 0 {
+			// (none gone to yet: the first from the page being read on)
+			HitAt = 0
+			for i in Hits.length {
+				if Hits[Hits.length - 1 - i].Page >= Current {
+					HitAt = (int)(Hits.length - 1 - i)
+				}
+			}
+			show_hit
+			return
+		}
+		HitAt = (HitAt + By + (int)Hits.length) % (int)Hits.length
+		show_hit
+	}
+
+	// the hit gone to: put in the view, a third of the way down
+	void show_hit {
+		if HitAt < 0 || HitAt >= Hits.length {
+			return
+		}
+		lay_out
+		int P = Hits[HitAt].Page
+		double Y = Tops[P] + Hits[HitAt].Y * Zoom
+		double Seen = Y - ScrollY
+		if Seen < 0.0 || Seen > view_h - 40.0 {
+			ScrollY = Y - view_h / 3.0
+		}
+		double X = page_x(P) + Hits[HitAt].X * Zoom
+		if X < view_x || X > view_x + view_w - 40.0 {
+			ScrollX += X - view_x - view_w / 3.0
+		}
+		keep_in
+		C.redraw
+	}
+
+	// ---- drawing
+
+	void zone_add double X, double Y, double W, double H, const str &What, int N {
+		Zones.add zone{.X = X, .Y = Y, .W = W, .H = H, .What = What.copy, .N = N}
+	}
+
+	bool under double X, double Y, double W, double H {
+		return (double)MouseX >= X && (double)MouseX < X + W && (double)MouseY >= Y && (double)MouseY < Y + H
+	}
+
+	void draw {
+		Zones.clear
+		C.fill_with look.window_fill
+		if Open {
+			lay_out
+			keep_in
+		}
+		draw_bar
+		if Side {
+			draw_side
+		}
+		draw_pages
+	}
+
+	str edge {
+		return has_focus && look.cards ? ACCENT.copy : BORDER.copy
+	}
+
+	// a square button with an icon
+	void button double X, double Y, const str &Icon, const str &What, bool Can {
+		if Can && under(X, Y, 36.0, 36.0) {
+			C.set_color BORDER
+			C.fill_round_rectangle X, Y, 36.0, 36.0, look.control_radius
+		}
+		look.icon C, Icon, X + 6.0, Y + 6.0, 24.0, Can ? TEXT : FAINT
+		if Can {
+			zone_add X, Y, 36.0, 36.0, What, 0
+		}
+	}
+
+	void draw_bar {
+		double W = (double)C.width
+		str E = edge
+		look.card_edged C, 0.0, 0.0, W, (double)TOP, E
+		double Y = 8.0
+		button 8.0, Y, "sidebar", "side", Open
+		button 48.0, Y, "open", "open", true
+		// on the right: finding, the zoom, the fits
+		double R = W - 8.0 - 36.0
+		button R, Y, "search", "find", Open
+		R -= 44.0
+		button R, Y, "fit page", "fit page", Open
+		if Fit == "page" && Open {
+			C.set_color ACCENT
+			C.fill_rectangle R + 10.0, Y + 33.0, 16.0, 2.0
+		}
+		R -= 40.0
+		button R, Y, "fit width", "fit width", Open
+		if Fit == "width" && Open {
+			C.set_color ACCENT
+			C.fill_rectangle R + 10.0, Y + 33.0, 16.0, 2.0
+		}
+		R -= 44.0
+		button R, Y, "zoom in", "zoom in", Open
+		C.set_font "Sans 13"
+		str Pc = Open ? ((int)(Zoom * 100.0 + 0.5)).text + "%" : ""
+		double PcW = 52.0
+		R -= PcW
+		C.set_color SUBTEXT
+		look.write_centered C, R + PcW / 2.0, Y + 9.0, Pc
+		R -= 40.0
+		button R, Y, "zoom out", "zoom out", Open
+		R -= 12.0
+		// the page: its number, and how many (click, or Ctrl+G: go to one)
+		if Open {
+			str Words2 = GoingTo ? "Page " + GoTyped + "_" : (Current + 1).text + " / " + Pages.text
+			double Pw = C.text_width(Words2) + 28.0
+			R -= Pw
+			C.set_color GoingTo || !under(R, Y, Pw, 36.0) ? FIELD : BORDER
+			C.fill_round_rectangle R, Y, Pw, 36.0, look.control_radius
+			if GoingTo {
+				C.set_color ACCENT
+				C.set_line_width 1.5
+				C.round_rectangle R + 0.75, Y + 0.75, Pw - 1.5, 34.5, look.control_radius
+			}
+			C.set_color TEXT
+			C.write R + 14.0, Y + 9.0, Words2
+			zone_add R, Y, Pw, 36.0, "go to", 0
+			R -= 12.0
+		}
+		// the middle: the title, or what's being found
+		double L = 96.0
+		if Finding {
+			draw_find_box L, Y, R - L
+		} else {
+			C.set_font "Sans Bold 13"
+			C.set_color TEXT
+			str T = Open ? Title.copy : (Problem.length > 0 ? "Couldn't open it" : "CabRead")
+			C.write L, Y + 9.0, look.fitted(C, T, R - L)
+		}
+	}
+
+	void draw_find_box double X, double Y, double W {
+		C.set_color FIELD
+		C.fill_round_rectangle X, Y, W, 36.0, look.control_radius
+		C.set_color ACCENT
+		C.set_line_width 1.5
+		C.round_rectangle X + 0.75, Y + 0.75, W - 1.5, 34.5, look.control_radius
+		look.icon C, "search", X + 8.0, Y + 8.0, 20.0, SUBTEXT
+		C.set_font "Sans 13"
+		// how many, on the right
+		str Count = ""
+		if Words.length > 0 {
+			if Hits.length == 0 {
+				Count = Looked ? "None found" : "Looking…"
+			} else {
+				Count = (HitAt + 1).text + " of " + Hits.length.text + (Looked ? "" : "…")
+			}
+		}
+		double Cw = C.text_width Count
+		C.set_color SUBTEXT
+		C.write X + W - 92.0 - Cw, Y + 9.0, Count
+		button X + W - 84.0, Y, "up", "previous hit", Hits.length > 0
+		button X + W - 44.0, Y, "down", "next hit", Hits.length > 0
+		C.set_color Words.length > 0 ? TEXT : FAINT
+		str Shown = Words.length > 0 ? Words.copy : "Find in the PDF"
+		C.write X + 36.0, Y + 9.0, look.fitted(C, Shown, W - 140.0 - Cw)
+		if Words.length > 0 {
+			C.set_color ACCENT
+			C.fill_rectangle X + 37.0 + C.text_width(Words), Y + 8.0, 1.5, 20.0
+		}
+	}
+
+	void draw_side {
+		double X0 = 0.0
+		double Y0 = (double)(TOP + look.gap_px)
+		double W = (double)SIDE
+		double H = (double)C.height - Y0
+		str E = edge
+		look.card_edged C, X0, Y0, W, H, E
+		if !Open {
+			return
+		}
+		// what it shows: pages, or the contents (if it has them)
+		double Ty = Y0 + 8.0
+		if OutTitles.length > 0 {
+			double Half = (W - 24.0) / 2.0
+			for K in 2 {
+				str Which = K == 0 ? "pages" : "contents"
+				double Tx = X0 + 8.0 + (double)K * (Half + 8.0)
+				bool On = SideShows == Which
+				str Fill = On ? ACCENT.copy : (under(Tx, Ty, Half, 28.0) ? BORDER.copy : FIELD.copy)
+				C.set_color Fill
+				C.fill_round_rectangle Tx, Ty, Half, 28.0, look.control_radius
+				C.set_font "Sans 12"
+				C.set_color On ? ON_ACCENT : TEXT
+				look.write_centered C, Tx + Half / 2.0, Ty + 6.0, K == 0 ? "Pages" : "Contents"
+				zone_add Tx, Ty, Half, 28.0, "side shows", (int)K
+			}
+			Ty += 36.0
+		}
+		C.clip X0 + 1.0, Ty, W - 2.0, Y0 + H - Ty - 1.0
+		if SideShows == "contents" {
+			double Ly = Ty + 4.0 - SideScroll
+			for i in OutTitles.length {
+				int I = (int)i
+				if Ly > Y0 + H {
+					break
+				}
+				if Ly + 28.0 >= Ty {
+					double Ind = 10.0 + 14.0 * (double)OutDepth[I]
+					bool Here = OutPages[I] >= 0 && OutPages[I] <= Current && (I + 1 >= OutTitles.length || OutPages[I + 1] > Current)
+					if Here || under(X0 + 6.0, Ly, W - 12.0, 28.0) {
+						C.set_color Here ? FIELD : BORDER
+						C.fill_round_rectangle X0 + 6.0, Ly, W - 12.0, 28.0, look.control_radius
+					}
+					C.set_font Here ? "Sans Bold 12" : "Sans 12"
+					C.set_color Here ? ACCENT : TEXT
+					C.write X0 + Ind, Ly + 6.0, look.fitted(C, OutTitles[I], W - Ind - 40.0)
+					C.set_color SUBTEXT
+					C.set_font "Sans 11"
+					str Pn = OutPages[I] >= 0 ? (OutPages[I] + 1).text : ""
+					C.write X0 + W - 14.0 - C.text_width(Pn), Ly + 7.0, Pn
+					zone_add X0 + 6.0, Ly, W - 12.0, 28.0, "entry", I
+				}
+				Ly += 30.0
+			}
+		} else {
+			for i in Pages {
+				int I = (int)i
+				double Top = Ty + thumb_top(I) - SideScroll
+				double Th = thumb_h I
+				if Top > Y0 + H {
+					break
+				}
+				if Top + Th + 30.0 < Ty {
+					continue
+				}
+				double Tx = X0 + (W - THUMB) / 2.0
+				bool Here = I == Current
+				if Here {
+					C.set_color ACCENT
+					C.fill_round_rectangle Tx - 4.0, Top - 4.0, THUMB + 8.0, Th + 8.0, 4.0
+				}
+				C.set_color "#ffffff"
+				C.fill_rectangle Tx, Top, THUMB, Th
+				if ThumbMade[I] {
+					C.picture_scaled Tx, Top, THUMB, Th, Thumbs[I]
+				}
+				C.set_font Here ? "Sans Bold 11" : "Sans 11"
+				C.set_color Here ? ACCENT : SUBTEXT
+				look.write_centered C, Tx + THUMB / 2.0, Top + Th + 8.0, (I + 1).text
+				zone_add Tx - 4.0, Top - 4.0, THUMB + 8.0, Th + 30.0, "thumb", I
+			}
+		}
+		C.unclip
+	}
+
+	void draw_pages {
+		double X0 = side_w
+		double Y0 = (double)(TOP + look.gap_px)
+		double W = (double)C.width - X0
+		double H = (double)C.height - Y0
+		str E = edge
+		look.card_edged C, X0, Y0, W, H, E
+		if !Open {
+			C.set_font "Sans 14"
+			C.set_color SUBTEXT
+			str Says = Problem.length > 0 ? Problem.copy : "Open a PDF: Ctrl+O, or drop one here"
+			str Fitted = look.fitted C, Says, W - 40.0
+			look.write_centered C, X0 + W / 2.0, Y0 + H / 2.0 - 10.0, Fitted
+			draw_note X0, Y0, W, H
+			return
+		}
+		C.clip view_x, view_y, view_w, view_h
+		int First = 0
+		int Last = 0
+		pages_showing First, Last
+		for I in First to Last {
+			if I < 0 {
+				continue
+			}
+			double Px = page_x I
+			double Py = page_y I
+			double Pw = PageW[I] * Zoom
+			double Ph = PageH[I] * Zoom
+			// (a shadow, then the paper, then the page as drawn: at the
+			// last size it was, stretched, till it's drawn at this one)
+			C.set_color "#00000030"
+			C.fill_rectangle Px + 2.0, Py + 3.0, Pw, Ph
+			C.set_color "#ffffff"
+			C.fill_rectangle Px, Py, Pw, Ph
+			if PicScale[I] > 0.0 {
+				C.picture_scaled Px, Py, Pw, Ph, Pics[I]
+			}
+			// words found, lit (the one gone to, more)
+			for h in Hits.length {
+				if Hits[h].Page == I {
+					C.set_color (int)h == HitAt ? "#f9e2af90" : "#f9e2af50"
+					C.fill_rectangle Px + Hits[h].X * Zoom - 1.0, Py + Hits[h].Y * Zoom - 1.0, Hits[h].W * Zoom + 2.0, Hits[h].H * Zoom + 2.0
+					if (int)h == HitAt {
+						C.set_color "#df8e1d"
+						C.set_line_width 1.5
+						C.rectangle Px + Hits[h].X * Zoom - 1.0, Py + Hits[h].Y * Zoom - 1.0, Hits[h].W * Zoom + 2.0, Hits[h].H * Zoom + 2.0
+					}
+				}
+			}
+		}
+		C.unclip
+		draw_scroll_bar
+		draw_note X0, Y0, W, H
+	}
+
+	void draw_scroll_bar {
+		double All = whole_height
+		if All <= view_h {
+			return
+		}
+		double Thumb = view_h * view_h / All
+		Thumb = Thumb < 24.0 ? 24.0 : Thumb
+		double Top = view_y + (view_h - Thumb) * ScrollY / (All - view_h)
+		C.set_color TRACK
+		C.fill_round_rectangle view_x + view_w - 7.0, Top, 4.0, Thumb, 2.0
+	}
+
+	// something said, for a moment, at the foot of the pages
+	void draw_note double X0, double Y0, double W, double H {
+		if Note.length == 0 {
+			return
+		}
+		C.set_font "Sans 13"
+		double Nw = C.text_width(Note) + 32.0
+		double Nx = X0 + (W - Nw) / 2.0
+		double Ny = Y0 + H - 56.0
+		C.set_color FIELD
+		C.fill_round_rectangle Nx, Ny, Nw, 36.0, look.control_radius
+		C.set_color TEXT
+		C.write Nx + 16.0, Ny + 9.0, Note
+	}
+
+	void say const str &Words2 {
+		Note = Words2.copy
+		NoteAt = gui.now_ms
+		C.redraw
+	}
+
+	// ---- the mouse
+
+	int zone_at double X, double Y {
+		int Found = -1
+		for i in Zones.length {
+			if X >= Zones[i].X && X < Zones[i].X + Zones[i].W && Y >= Zones[i].Y && Y < Zones[i].Y + Zones[i].H {
+				Found = (int)i
+			}
+		}
+		return Found
+	}
+
+	void moved {
+		MouseX = C.mouse_x
+		MouseY = C.mouse_y
+		C.redraw
+	}
+
+	void clicked {
+		double X = (double)C.mouse_x
+		double Y = (double)C.mouse_y
+		int Z = zone_at X, Y
+		if Z >= 0 {
+			str What = Zones[Z].What.copy
+			int N = Zones[Z].N
+			do_zone What, N
+			return
+		}
+		if GoingTo {
+			GoingTo = false
+			C.redraw
+		}
+		// a link on a page
+		if Open && X >= view_x && Y >= view_y {
+			follow_link X, Y
+		}
+	}
+
+	void do_zone const str &What, int N {
+		if What == "side" {
+			Side = !Side
+			keep_setting "side", Side ? "yes" : "no"
+		} else if What == "open" {
+			choose
+		} else if What == "find" {
+			if Finding {
+				stop_finding
+			} else {
+				start_finding
+			}
+		} else if What == "fit width" {
+			zoom_to Zoom, "width"
+		} else if What == "fit page" {
+			zoom_to Zoom, "page"
+		} else if What == "zoom in" {
+			zoom_step 1
+		} else if What == "zoom out" {
+			zoom_step -1
+		} else if What == "go to" {
+			GoingTo = true
+			GoTyped = ""
+		} else if What == "previous hit" {
+			next_hit -1
+		} else if What == "next hit" {
+			next_hit 1
+		} else if What == "thumb" {
+			go_to_page N
+		} else if What == "entry" {
+			if OutPages[N] >= 0 {
+				go_to_page OutPages[N]
+			}
+		} else if What == "side shows" {
+			SideShows = N == 0 ? "pages" : "contents"
+			SideScroll = 0.0
+			keep_setting "side_shows", SideShows.copy
+		}
+		C.redraw
+	}
+
+	// a click on a page: its link followed, if it's on one (to a page in
+	// it, or a web address, opened with the desktop's browser)
+	void follow_link double X, double Y {
+		int First = 0
+		int Last = 0
+		pages_showing First, Last
+		for I in First to Last {
+			if I < 0 {
+				continue
+			}
+			double Px = page_x I
+			double Py = page_y I
+			if X < Px || Y < Py || X > Px + PageW[I] * Zoom || Y > Py + PageH[I] * Zoom {
+				continue
+			}
+			double Ax = (X - Px) / Zoom
+			double Ay = (Y - Py) / Zoom
+			json Links = D.links I
+			for k in Links.length {
+				double Lx = Links[k]["x"].double
+				double Ly = Links[k]["y"].double
+				if Ax >= Lx && Ay >= Ly && Ax <= Lx + Links[k]["width"].double && Ay <= Ly + Links[k]["height"].double {
+					int To = (int)Links[k]["page"].long
+					str Address = Links[k]["address"].str
+					if To >= 0 {
+						go_to_page To
+					} else if Address.length > 0 {
+						desktop.open Address
+						say "Opening " + Address
+					}
+					return
+				}
+			}
+		}
+	}
+
+	void wheeled {
+		double Steps = C.wheel_steps
+		if gui.ctrl_held {
+			zoom_step Steps > 0.0 ? 1 : -1
+			return
+		}
+		if Side && (double)C.mouse_x < (double)SIDE {
+			SideScroll -= Steps * 80.0
+			SideScroll = SideScroll < 0.0 ? 0.0 : SideScroll
+			C.redraw
+			return
+		}
+		if gui.shift_held {
+			ScrollX -= Steps * 60.0
+		} else {
+			ScrollY -= Steps * 60.0
+		}
+		keep_in
+		C.redraw
+	}
+
+	// ---- the keys
+
+	void typed {
+		str K = key
+		if GoingTo {
+			if K.length == 1 && "0123456789".contains(K) {
+				GoTyped += K
+			} else if K == "backspace" && GoTyped.length > 0 {
+				GoTyped = GoTyped[0 to GoTyped.length - 2]
+			} else if K == "enter" {
+				GoingTo = false
+				if GoTyped.is_int {
+					go_to_page GoTyped.to_int - 1
+				}
+			} else if K == "escape" {
+				GoingTo = false
+			}
+			C.redraw
+			return
+		}
+		if Finding && is_letter(K) {
+			Words += K == "space" ? " " : K
+			TypedAt = gui.now_ms
+			LookSoon = true
+			Hits.clear
+			HitAt = -1
+			C.redraw
+			return
+		}
+		if Finding && K == "backspace" {
+			if Words.length > 0 {
+				Words = without_last Words
+				TypedAt = gui.now_ms
+				LookSoon = true
+				Hits.clear
+				HitAt = -1
+			}
+			C.redraw
+			return
+		}
+		if Finding && (K == "enter" || K == "f3") {
+			next_hit 1
+			return
+		}
+		if Finding && (K == "shift+enter" || K == "shift+f3") {
+			next_hit -1
+			return
+		}
+		if K == "escape" {
+			if Finding {
+				stop_finding
+			}
+			return
+		}
+		if K == "ctrl+o" {
+			choose
+		} else if K == "ctrl+f" || K == "/" {
+			start_finding
+		} else if K == "ctrl+g" {
+			GoingTo = true
+			GoTyped = ""
+		} else if K == "f9" || K == "ctrl+b" {
+			do_zone "side", 0
+		} else if K == "ctrl+p" {
+			print_it
+		} else if K == "ctrl+q" || K == "ctrl+w" {
+			keep_place
+			close
+			return
+		} else if !Open {
+			return
+		} else if K == "ctrl+plus" || K == "ctrl+=" || K == "ctrl+shift+=" || K == "+" {
+			zoom_step 1
+		} else if K == "ctrl+minus" || K == "ctrl+-" || K == "-" {
+			zoom_step -1
+		} else if K == "ctrl+0" {
+			zoom_to Zoom, "width"
+		} else if K == "ctrl+9" {
+			zoom_to Zoom, "page"
+		} else if K == "ctrl+1" {
+			zoom_to 1.0, ""
+		} else if K == "down" || K == "j" {
+			scroll_by 60.0
+		} else if K == "up" || K == "k" {
+			scroll_by -60.0
+		} else if K == "right" || K == "l" {
+			if whole_width > view_w {
+				ScrollX += 60.0
+			} else {
+				go_to_page Current + 1
+			}
+		} else if K == "left" || K == "h" {
+			if whole_width > view_w {
+				ScrollX -= 60.0
+			} else {
+				go_to_page Current - 1
+			}
+		} else if K == "page_down" || K == " " || K == "space" {
+			scroll_by view_h - 40.0
+		} else if K == "page_up" || K == "shift+space" || K == "shift+ " {
+			scroll_by -(view_h - 40.0)
+		} else if K == "home" || K == "ctrl+home" {
+			go_to_page 0
+		} else if K == "end" || K == "ctrl+end" {
+			go_to_page Pages - 1
+		} else if K == "n" {
+			go_to_page Current + 1
+		} else if K == "p" {
+			go_to_page Current - 1
+		}
+		keep_in
+		C.redraw
+	}
+
+	void scroll_by double By {
+		ScrollY += By
+		keep_in
+	}
+
+	void print_it {
+		if !Open {
+			return
+		}
+		if !printing.can_print {
+			say "There's no printer to print with"
+			return
+		}
+		str Job = printing.print Path
+		say Job.length > 0 ? "Sent to the printer" : "It couldn't be printed"
+	}
+
+	// ---- remembered: each PDF's page and size, and the side
+
+	str config_folder {
+		str Base = shell.has("XDG_CONFIG_HOME") ? shell.get("XDG_CONFIG_HOME") : directories.home + "/.config"
+		return Base + "/cabread"
+	}
+
+	str setting const str &Name {
+		str File = config_folder + "/settings"
+		if !files.exists File {
+			return ""
+		}
+		for Line in files.lines File {
+			if Line.starts_with Name + " " {
+				return Line[Name.length + 1 to]
+			}
+		}
+		return ""
+	}
+
+	void keep_setting const str &Name, const str &Value {
+		str File = config_folder + "/settings"
+		list str Lines
+		if files.exists File {
+			for Line in files.lines File {
+				if !Line.starts_with(Name + " ") {
+					Lines.add Line.copy
+				}
+			}
+		}
+		Lines.add Name + " " + Value
+		if !directories.exists(config_folder) {
+			directories.make config_folder
+		}
+		files.write File, Lines.join("\n") + "\n"
+	}
+
+	// "page\tsize" for a PDF ("" if it hasn't been read)
+	str place_of const str &File {
+		str Places = config_folder + "/places"
+		if !files.exists Places {
+			return ""
+		}
+		for Line in files.lines Places {
+			list str Parts = Line.split "\t"
+			if Parts.length == 3 && Parts[2] == File {
+				return Parts[0] + "\t" + Parts[1]
+			}
+		}
+		return ""
+	}
+
+	void keep_place {
+		if !Open {
+			return
+		}
+		str Places = config_folder + "/places"
+		list str Lines
+		Lines.add Current.text + "\t" + (Fit.length > 0 ? Fit : Zoom.text) + "\t" + Path
+		if files.exists Places {
+			for Line in files.lines Places {
+				if !Line.ends_with("\t" + Path) && Lines.length < MOST_KEPT {
+					Lines.add Line.copy
+				}
+			}
+		}
+		if !directories.exists(config_folder) {
+			directories.make config_folder
+		}
+		files.write Places, Lines.join("\n") + "\n"
+	}
+}
+
+// ---- small things
+
+str name_of const str &Path {
+	list str Parts = Path.split "/"
+	return Parts[Parts.length - 1].copy
+}
+
+str absolute const str &Path {
+	if Path.starts_with "/" {
+		return Path.copy
+	}
+	return directories.current + "/" + Path
+}
+
+// a key that types a letter (or a space): "a", "é", " ", not "ctrl+a" or "enter"
+bool is_letter const str &K {
+	if K == "space" || K.length == 1 {
+		return true
+	}
+	return K.length > 1 && !K.contains("+") && ((int)K[0] & 0x80) != 0
+}
+
+// Text without its last letter (a whole letter, however many bytes)
+str without_last const str &Text {
+	long End = Text.length - 1
+	while End > 0 && look.inside_a_letter(Text, End) {
+		End--
+	}
+	if End <= 0 {
+		return ""
+	}
+	return Text[0 to End - 1]
+}
+
+int main int Argc, str Argv[] {
+	reader R
+	str First = ""
+	for I in 1 to Argc - 1 {
+		if Argv[I] == "--help" || Argv[I] == "-h" {
+			println "cabread [FILE.pdf]: a PDF reader, in Cabby."
+			return 0
+		} else if Argv[I] == "--version" {
+			println "CabRead 0.1.0"
+			return 0
+		}
+		First = Argv[I].copy
+	}
+	if First.length > 0 {
+		R.Path = First.copy
+	}
+	R.run
+	R.keep_place
+	return 0
+}
