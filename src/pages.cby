@@ -1,0 +1,57 @@
+// pages.cby -- what CabRead does on threads of its own, so the window
+// never waits: pages drawn (and their thumbnails), and words looked for
+// through every page. Each opens the PDF for itself (a document is read
+// by one thread at a time), does its list, and is done; the window starts
+// another for what's wanted next.
+
+use threads
+use pdfs
+use images
+
+// Draws pages: Pages, each at its Scale (pixels to a point), handed to the
+// window one at a time (tell_picture), in that order.
+object page_maker : threads.worker {
+	str Path
+	list int Pages
+	list double Scales
+
+	void work {
+		if !pdfs.can_open Path {
+			return
+		}
+		pdfs.document D = pdfs.open Path
+		for i in Pages.length {
+			if stopping {
+				return
+			}
+			images.picture P = D.page_picture Pages[i], Scales[i]
+			tell_picture P
+		}
+	}
+}
+
+// Looks for Words on every page, in order: a line for each place they're
+// found, "page x y width height", in points from the page's top left, and
+// "done" at the end.
+object page_finder : threads.worker {
+	str Path
+	str Words
+
+	void work {
+		if !pdfs.can_open Path {
+			return
+		}
+		pdfs.document D = pdfs.open Path
+		for k in D.pages {
+			if stopping {
+				return
+			}
+			int Page = (int)k
+			json Found = D.find Page, Words
+			for i in Found.length {
+				tell Page.text + " " + Found[i]["x"].double.text + " " + Found[i]["y"].double.text + " " + Found[i]["width"].double.text + " " + Found[i]["height"].double.text
+			}
+		}
+		tell "done"
+	}
+}

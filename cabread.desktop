@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CabRead
+GenericName=PDF reader
+Comment=PDFs read, quickly
+Exec=cabread %f
+Icon=cabread
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+StartupWMClass=cabread
