@@ -54,6 +54,10 @@ given. It needs Cabby with #176 (`use pdfs` on a phone, with Android's own
 PDF renderer, and `--app-opens`), built for Android (Cabby's
 `android/README.md`). Pages are drawn on every phone; finding words and
 links need Android 15 or newer, and a PDF's contents aren't shown there.
+A finger drawn up or down scrolls the pages (and flings), two fingers
+pinch to zoom, and the side starts put away: its button brings it, and
+picking a page puts it away again. (A touch screen on a computer
+scrolls and zooms the same way.)
 CI builds it and opens a PDF with it in Android's emulator.
 
 ## Still to come

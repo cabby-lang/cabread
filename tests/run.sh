@@ -50,6 +50,13 @@ run "press 1 157 94; wait 100; $(shot contents) press 1 60 156; wait 100; pause 
 grep -q '^page 2$' "$WORK/out" || fail "the contents: The cadence, page 2"
 ok "the contents at the side: an entry, gone to"
 
+# a finger: drawn up the pages, they scroll down to the next; two
+# fingers apart, zoomed (121% half as much again)
+run "key home; wait 50; pan 1 0 -400; pan 1 0 -400; pan 1 0 -400; wait 100; pinch 1 500 400 1.5; wait 100; pause 200; wait 100; $(shot pinched)" "$PDF"
+grep -q '^page 2$' "$WORK/out" || fail "a finger drawn up: to page 2"
+grep -q '^zoomed 182%$' "$WORK/out" || fail "pinched: zoomed to 182% ($(grep zoomed "$WORK/out"))"
+ok "a finger's swipe scrolls; a pinch zooms"
+
 printf 'not a PDF\n' >"$WORK/notes.pdf"
 run "$(shot not-a-pdf)" "$WORK/notes.pdf"
 grep -q "^can't open it:" "$WORK/out" || fail "a file that isn't a PDF: said so"

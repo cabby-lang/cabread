@@ -123,6 +123,9 @@ object reader : gui.window {
 		C.on_draw draw
 		C.on_click clicked
 		C.on_wheel wheeled
+		// (a finger: drawn across, the pages scroll; two pinched, they zoom)
+		C.on_pan panned
+		C.on_pinch pinched
 		C.on_mouse_move moved
 		C.on_drop dropped
 		on_key typed
@@ -132,7 +135,9 @@ object reader : gui.window {
 		ThumbMaker.on_done thumbs_made
 		Finder.on_message found
 		Finder.on_done looked
-		Side = setting("side") != "no"
+		// (on a phone the side starts put away: the pages have the room, and
+		// its button brings it while you look for a page)
+		Side = setting("side") == "yes" || (setting("side") == "" && !gui.one_window)
 		Tells = shell.has "CABREAD_TELL"
 		every time.milliseconds(30), tick
 		if Path.length > 0 {
@@ -1103,7 +1108,10 @@ object reader : gui.window {
 	void do_zone const str &What, int N {
 		if What == "side" {
 			Side = !Side
-			keep_setting "side", Side ? "yes" : "no"
+			// (on a phone it's brought for a while, not kept)
+			if !gui.one_window {
+				keep_setting "side", Side ? "yes" : "no"
+			}
 		} else if What == "open" {
 			choose
 		} else if What == "find" {
@@ -1129,9 +1137,11 @@ object reader : gui.window {
 			next_hit 1
 		} else if What == "thumb" {
 			go_to_page N
+			side_done
 		} else if What == "entry" {
 			if OutPages[N] >= 0 {
 				go_to_page OutPages[N]
+				side_done
 			}
 		} else if What == "side shows" {
 			SideShows = N == 0 ? "pages" : "contents"
@@ -1196,6 +1206,40 @@ object reader : gui.window {
 		}
 		keep_in
 		C.redraw
+	}
+
+	// a page picked at the side, on a phone: the side put away again, the
+	// page given the room
+	void side_done {
+		if gui.one_window && setting("side") != "yes" {
+			Side = false
+			C.redraw
+		}
+	}
+
+	// a finger drawn across: the pages (or the side) go with it
+	void panned {
+		if Side && (double)C.mouse_x < (double)SIDE {
+			SideScroll -= C.pan_dy
+			SideScroll = SideScroll < 0.0 ? 0.0 : SideScroll
+			C.redraw
+			return
+		}
+		ScrollX -= C.pan_dx
+		ScrollY -= C.pan_dy
+		keep_in
+		C.redraw
+	}
+
+	// two fingers: zoomed as far as they've gone apart (or together)
+	void pinched {
+		if !Open {
+			return
+		}
+		zoom_to Zoom * C.pinch_scale, ""
+		if Tells {
+			println "zoomed", ((int)(Zoom * 100.0 + 0.5)).text + "%"
+		}
 	}
 
 	// ---- the keys
