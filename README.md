@@ -6,7 +6,7 @@ PDFs read, quickly, in [Cabby](https://github.com/cabby-lang/cabby).
 cabread score.pdf
 ```
 
-The pages are shown one under another, fitted to the window's width. Each is drawn on a thread of its own as it comes into view, so the window never waits. Until a page is drawn at the size it's shown, it's shown at the last size it was drawn, stretched, or as plain paper. Thumbnails of every page sit at the side, or the PDF's contents if it has them. Words are found through the whole of it, and links are followed. It's in the desktop's look: cards apart, in Cabpatch's Cabby style.
+The pages are shown one under another, fitted to the window's width. Each is drawn on a thread of its own as it comes into view, so the window never waits. Until a page is drawn at the size it's shown, it's shown at the last size it was drawn, stretched, or as plain paper. Pages drawn are kept, a few ahead drawn before they're reached, so going back and forth doesn't draw them again (a scanned PDF's take a while): up to 400 MB of them (a phone's, a third of that), the farthest let go of first. Thumbnails of every page sit at the side, or the PDF's contents if it has them. Words are found through the whole of it, and links are followed. It's in the desktop's look: cards apart, in Cabpatch's Cabby style.
 
 It remembers where you were in each PDF, and its size, for next time.
 
@@ -55,7 +55,7 @@ PDF renderer, and `--app-opens`), built for Android (Cabby's
 `android/README.md`). Pages are drawn on every phone; finding words and
 links need Android 15 or newer, and a PDF's contents aren't shown there.
 A finger drawn up or down scrolls the pages (and flings), two fingers
-pinch to zoom, and the side starts put away: its button brings it, and
+pinch to zoom (about where they are, so what's under them stays there), and the side starts put away: its button brings it, and
 picking a page puts it away again. (A touch screen on a computer
 scrolls and zooms the same way.)
 CI builds it and opens a PDF with it in Android's emulator.
