@@ -20,7 +20,7 @@ use printing
 use pdfs
 use images
 use json
-use local look
+use look
 use local pages
 
 const int TOP = 52            // the bar's height
