@@ -132,7 +132,6 @@ object reader : gui.window {
 		ThumbMaker.on_done thumbs_made
 		Finder.on_message found
 		Finder.on_done looked
-		Chooser.on_line chosen
 		Side = setting("side") != "no"
 		Tells = shell.has "CABREAD_TELL"
 		every time.milliseconds(30), tick
@@ -241,6 +240,9 @@ object reader : gui.window {
 			say "Open one from CabRider (or: cabread file.pdf)"
 			return
 		}
+		// (its handler given here, as it starts: a phone has no other
+		// programs to run, and a PDF comes to CabRead there from "Open with")
+		Chooser.on_line chosen
 		Chooser.start "cabrider --choose --title 'Open a PDF'"
 	}
 
