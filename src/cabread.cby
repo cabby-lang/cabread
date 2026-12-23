@@ -26,7 +26,8 @@ use local pages
 const int TOP = 52            // the bar's height
 const int SIDE = 196          // the side's width
 const double GAP = 16.0       // between pages, and round them
-const int KEEP = 2            // pages either side of those shown kept drawn
+const int KEEP = 3            // pages either side of those shown drawn ahead
+const long KEPT_BYTES = 400000000   // pages drawn kept, up to this much (the farthest let go first)
 const double THUMB = 132.0    // a thumbnail's width, in points
 const int MOST_KEPT = 300     // PDFs whose places are remembered
 
@@ -420,6 +421,40 @@ object reader : gui.window {
 		C.redraw
 	}
 
+	// zoomed about a place on the canvas (where two fingers are, or the
+	// mouse): what's there stays there
+	void zoom_about double Z, double Ax, double Ay {
+		if !Open {
+			return
+		}
+		lay_out
+		double DocY = ScrollY + (Ay - view_y)
+		int P = 0
+		for i in Pages {
+			if Tops[i] <= DocY {
+				P = (int)i
+			}
+		}
+		double IntoY = (DocY - Tops[P]) / Zoom
+		double IntoX = (Ax - page_x(P)) / Zoom
+		Fit = ""
+		Zoom = Z < 0.1 ? 0.1 : (Z > 8.0 ? 8.0 : Z)
+		lay_out
+		ScrollY = Tops[P] + IntoY * Zoom - (Ay - view_y)
+		if whole_width > view_w {
+			ScrollX = view_x + GAP + (widest - PageW[P]) * Zoom / 2.0 - (Ax - IntoX * Zoom)
+		}
+		keep_in
+		C.redraw
+		if Tells {
+			// (what's under the fingers, before and after: the same, unless
+			// it's at an edge it can't scroll past)
+			double NowY = (ScrollY + (Ay - view_y) - Tops[P]) / Zoom
+			double NowX = (Ax - page_x(P)) / Zoom
+			println "about page", P + 1, (int)(IntoX + 0.5), (int)(IntoY + 0.5), "now", (int)(NowX + 0.5), (int)(NowY + 0.5)
+		}
+	}
+
 	list double steps {
 		list double S = {0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0}
 		return S
@@ -497,15 +532,7 @@ object reader : gui.window {
 			return
 		}
 		double S = scale_now
-		// (those far from what's shown let go of)
-		for i in Pages {
-			int I = (int)i
-			if (I < First - KEEP || I > Last + KEEP) && PicScale[I] > 0.0 {
-				images.picture None
-				Pics[I] = None
-				PicScale[I] = 0.0
-			}
-		}
+		let_go_far First, Last
 		// those showing first, then those either side
 		MakingPages.clear
 		MakingScales.clear
@@ -519,7 +546,7 @@ object reader : gui.window {
 			for K in 1 to KEEP {
 				list int Either = {Last + K, First - K}
 				for I in Either {
-					if I >= 0 && I < Pages && PicScale[I] != S && MakingPages.length < 2 {
+					if I >= 0 && I < Pages && PicScale[I] != S && MakingPages.length < 3 {
 						MakingPages.add I
 						MakingScales.add S
 					}
@@ -536,6 +563,44 @@ object reader : gui.window {
 		MadeCount = 0
 		Making = true
 		Maker.start
+	}
+
+	// pages drawn are kept, to go back and forth without drawing them
+	// again (a scanned PDF's take a while): those farthest from what's
+	// shown let go of once they're more than KEPT_BYTES (less on a phone)
+	void let_go_far int First, int Last {
+		long Most = gui.one_window ? KEPT_BYTES / 3 : KEPT_BYTES
+		long Bytes = 0
+		for i in Pages {
+			if PicScale[i] > 0.0 {
+				Bytes += page_bytes((int)i)
+			}
+		}
+		while Bytes > Most {
+			int Far = -1
+			int FarBy = KEEP
+			for i in Pages {
+				int I = (int)i
+				int By = I < First ? First - I : (I > Last ? I - Last : 0)
+				if PicScale[I] > 0.0 && By > FarBy {
+					Far = I
+					FarBy = By
+				}
+			}
+			if Far < 0 {
+				return
+			}
+			Bytes -= page_bytes Far
+			images.picture None
+			Pics[Far] = None
+			PicScale[Far] = 0.0
+		}
+	}
+
+	// how much a page drawn takes (four bytes a pixel)
+	long page_bytes int I {
+		double S = PicScale[I]
+		return (long)(PageW[I] * S * PageH[I] * S * 4.0)
 	}
 
 	void got_page {
@@ -1236,7 +1301,7 @@ object reader : gui.window {
 		if !Open {
 			return
 		}
-		zoom_to Zoom * C.pinch_scale, ""
+		zoom_about Zoom * C.pinch_scale, C.pinch_x, C.pinch_y
 		if Tells {
 			println "zoomed", ((int)(Zoom * 100.0 + 0.5)).text + "%"
 		}
