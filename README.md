@@ -46,6 +46,16 @@ To make it the desktop's PDF reader:
 xdg-mime default cabread.desktop application/pdf
 ```
 
+### On Android
+
+`make apk` makes `cabread.apk`: CabRead on a phone. It's offered in "Open
+with" for PDFs (from Files, Downloads or a mail), and opens the PDF it's
+given. It needs Cabby with #176 (`use pdfs` on a phone, with Android's own
+PDF renderer, and `--app-opens`), built for Android (Cabby's
+`android/README.md`). Pages are drawn on every phone; finding words and
+links need Android 15 or newer, and a PDF's contents aren't shown there.
+CI builds it and opens a PDF with it in Android's emulator.
+
 ## Still to come
 
 It's for reading, quickly, for now. These can come in later without changing what's there:
