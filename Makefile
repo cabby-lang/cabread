@@ -31,13 +31,29 @@ check:
 test: cabread
 	tests/run.sh ./cabread
 
+# CabRead as a Mac app (CabRead.app: its icon in Launchpad, the Dock and
+# Spotlight), made by Cabby's cabby-mac-app; make install on a Mac puts it
+# in /Applications (APPLICATIONS=~/Applications: your own alone)
+APPLICATIONS ?= /Applications
+CabRead.app: cabread data/cabread.svg
+	cabby-mac-app CabRead ./cabread data/cabread.svg --files "To open and save your files there."
+
 install: cabread
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/applications $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps
 	install -m 755 cabread $(DESTDIR)$(PREFIX)/bin/cabread
 	install -m 644 cabread.desktop $(DESTDIR)$(PREFIX)/share/applications/cabread.desktop
 	install -m 644 data/cabread.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/cabread.svg
+ifeq ($(shell uname -s),Darwin)
+	@# (on a Mac: CabRead.app in Applications, opened from Launchpad and the Dock)
+	$(MAKE) CabRead.app
+	mkdir -p $(DESTDIR)$(APPLICATIONS)
+	rm -rf $(DESTDIR)$(APPLICATIONS)/CabRead.app
+	cp -R CabRead.app $(DESTDIR)$(APPLICATIONS)/CabRead.app
+	@echo "CabRead is in $(APPLICATIONS): open it from Launchpad or Spotlight (and keep it in the Dock)"
+endif
 
 uninstall:
+	rm -rf $(DESTDIR)$(APPLICATIONS)/CabRead.app
 	rm -f $(DESTDIR)$(PREFIX)/bin/cabread $(DESTDIR)$(PREFIX)/share/applications/cabread.desktop \
 		$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/cabread.svg
 
