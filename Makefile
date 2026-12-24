@@ -47,11 +47,12 @@ install: cabread
 	install -m 644 data/cabread.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/cabread.svg
 ifeq ($(shell uname -s),Darwin)
 	@# (on a Mac: CabRead.app in Applications, opened from Launchpad and the Dock)
-	$(MAKE) CabRead.app
-	mkdir -p $(DESTDIR)$(APPLICATIONS)
-	rm -rf $(DESTDIR)$(APPLICATIONS)/CabRead.app
-	cp -R CabRead.app $(DESTDIR)$(APPLICATIONS)/CabRead.app
-	@echo "CabRead is in $(APPLICATIONS): open it from Launchpad or Spotlight (and keep it in the Dock)"
+	@# (with a Cabby that has cabby-mac-app, 1.114 or newer: else said, and left)
+	@if command -v $(CABBY_MAC_APP) > /dev/null 2>&1; then \
+		$(MAKE) CabRead.app && mkdir -p $(DESTDIR)$(APPLICATIONS) && rm -rf $(DESTDIR)$(APPLICATIONS)/CabRead.app && \
+		cp -R CabRead.app $(DESTDIR)$(APPLICATIONS)/CabRead.app && \
+		echo "CabRead is in $(APPLICATIONS): open it from Launchpad or Spotlight (and keep it in the Dock)"; \
+	else echo "No CabRead.app: this Cabby hasn't cabby-mac-app (it's in 1.114 and newer)"; fi
 endif
 
 uninstall:
