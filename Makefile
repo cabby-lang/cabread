@@ -35,8 +35,10 @@ test: cabread
 # Spotlight), made by Cabby's cabby-mac-app; make install on a Mac puts it
 # in /Applications (APPLICATIONS=~/Applications: your own alone)
 APPLICATIONS ?= /Applications
+# (beside the cabby it's built with, if that's Cabby's own folder; else installed)
+CABBY_MAC_APP ?= $(if $(wildcard $(dir $(CABBY))tools/cabby-mac-app),$(dir $(CABBY))tools/cabby-mac-app,cabby-mac-app)
 CabRead.app: cabread data/cabread.svg
-	cabby-mac-app CabRead ./cabread data/cabread.svg --files "To open and save your files there."
+	$(CABBY_MAC_APP) CabRead ./cabread data/cabread.svg --files "To open and save your files there."
 
 install: cabread
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/applications $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps
