@@ -1039,6 +1039,7 @@ object reader : gui.window {
 				C.set_color Here ? ACCENT : SUBTEXT
 				look.write_centered C, Tx + THUMB / 2.0, Top + Th + 8.0, (I + 1).text
 				zone_add Tx - 4.0, Top - 4.0, THUMB + 8.0, Th + 30.0, "thumb", I
+				C.clickable Tx - 4.0, Top - 4.0, THUMB + 8.0, Th + 30.0   // (lit with the mouse over it, as the rest are)
 			}
 		}
 		C.unclip
