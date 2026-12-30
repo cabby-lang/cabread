@@ -60,4 +60,8 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/cabread $(DESTDIR)$(PREFIX)/share/applications/cabread.desktop \
 		$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/cabread.svg
 
-.PHONY: all apk check test install uninstall
+.PHONY: all apk check test install uninstall clean
+
+clean:
+	rm -f cabread cabread.apk
+	rm -rf shots CabRead.app
