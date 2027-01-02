@@ -41,6 +41,21 @@ grep -q '^found 2$' "$WORK/out" || fail "cadence: found twice"
 grep -q '^page 2$' "$WORK/out" || fail "cadence: the first, on page 2, gone to"
 ok "words found: twice, the first gone to"
 
+# printing: Ctrl+P asks how (the print dialog), and Print sends the PDF
+# itself to the printer (a pretend lp); the printer in the bar too
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\ncase "$1" in -e) echo Office ;; -d) echo "system default destination: Office" ;; esac\n' >"$WORK/bin/lpstat"
+printf '#!/bin/sh\necho "$@" >>"$LP_LOG"\necho "request id is Office-1 (1 file(s))"\n' >"$WORK/bin/lp"
+chmod +x "$WORK/bin/lpstat" "$WORK/bin/lp"
+(export LP_LOG=$WORK/lp.log PATH=$WORK/bin:$PATH; run "key ctrl+p; wait 100; $(shot printing) press-key Return; wait 100;" "$PDF") || exit 1
+grep -q "^asked how to print sample.pdf$" "$WORK/out" || fail "Ctrl+P: asked how to print ($(cat "$WORK/out"))"
+grep -q "sample.pdf" "$WORK/lp.log" 2>/dev/null || fail "Print: the PDF sent to lp ($(cat "$WORK/lp.log" 2>&1))"
+grep -q "^printed Office-1$" "$WORK/out" || fail "Print: the job said ($(cat "$WORK/out"))"
+: >"$WORK/lp.log"
+(export LP_LOG=$WORK/lp.log PATH=$WORK/bin:$PATH; run "press 1 106 26; wait 100; press-key Return; wait 100;" "$PDF") || exit 1
+grep -q "sample.pdf" "$WORK/lp.log" 2>/dev/null || fail "the printer in the bar: asked, and sent ($(cat "$WORK/out"))"
+ok "printing: Ctrl+P, or the printer in the bar, asks how (the print dialog), and the PDF's sent to the printer"
+
 run "key ctrl+g; key 6; key enter; wait 100; key ctrl+g; key 3; key enter; wait 100; key end; wait 100; key home; wait 100" "$PDF"
 grep -q '^page 6$' "$WORK/out" && grep -q '^page 3$' "$WORK/out" || fail "Ctrl+G: to pages 6 and 3"
 ok "Ctrl+G, End, Home: to a page by its number"

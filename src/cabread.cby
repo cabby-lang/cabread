@@ -16,7 +16,6 @@ use desktop
 use processes
 use time
 use directories
-use printing
 use pdfs
 use images
 use json
@@ -873,6 +872,7 @@ object reader : gui.window {
 		double Y = 8.0
 		button 8.0, Y, "sidebar", "side", Open
 		button 48.0, Y, "open", "open", true
+		button 88.0, Y, "printer", "print", Open
 		// on the right: finding, the zoom, the fits
 		double R = W - 8.0 - 36.0
 		button R, Y, "search", "find", Open
@@ -917,7 +917,7 @@ object reader : gui.window {
 			R -= 12.0
 		}
 		// the middle: the title, or what's being found
-		double L = 96.0
+		double L = 136.0
 		if Finding {
 			draw_find_box L, Y, R - L
 		} else {
@@ -1180,6 +1180,8 @@ object reader : gui.window {
 			}
 		} else if What == "open" {
 			choose
+		} else if What == "print" {
+			print_it
 		} else if What == "find" {
 			if Finding {
 				stop_finding
@@ -1427,16 +1429,25 @@ object reader : gui.window {
 		keep_in
 	}
 
+	// Ctrl+P, or the printer in the bar: asked how (the printer, how many
+	// copies, which pages, both sides), as every Cabby program asks; the
+	// PDF itself sent to it
 	void print_it {
 		if !Open {
 			return
 		}
-		if !printing.can_print {
-			say "There's no printer to print with"
-			return
+		if Tells {
+			println "asked how to print", name_of(Path)
 		}
-		str Job = printing.print Path
-		say Job.length > 0 ? "Sent to the printer" : "It couldn't be printed"
+		str Pdf = Path.copy
+		ask_print Pdf, printed
+	}
+
+	void printed {
+		if Tells {
+			println "printed", print_job
+		}
+		say "Sent to the printer"
 	}
 
 	// ---- remembered: each PDF's page and size, and the side
